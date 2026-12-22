@@ -215,49 +215,50 @@ internal class InferenceEngineImpl private constructor(
      * Send plain text user prompt to LLM, which starts generating tokens in a [Flow]
      */
     override fun sendUserPrompt(
-        message: String,
-        predictLength: Int,
-    ): Flow<String> = flow {
-        require(message.isNotEmpty()) { "User prompt discarded due to being empty!" }
-        check(_state.value is InferenceEngine.State.ModelReady) {
-            "User prompt discarded due to: ${_state.value.javaClass.simpleName}"
+    message: String,
+    predictLength: Int,
+): Flow<String> = flow {
+    require(message.isNotEmpty()) { "User prompt discarded due to being empty!" }
+    check(_state.value is InferenceEngine.State.ModelReady) { "User prompt discarded due to: ${_state.value.javaClass.simpleName}" }
+    try {
+        Log.i(TAG, "Sending user prompt...")
+        _readyForSystemPrompt = false
+        _state.value = InferenceEngine.State.ProcessingUserPrompt
+
+        // Wrap the user's message in Qwen ChatML format
+        val wrappedPrompt = "<|im_start|>system\nYou are a helpful assistant. Answer directly.<|im_end|>\n<|im_start|>user\n$message<|im_end|>\n<|im_start|>assistant\n"
+
+        processUserPrompt(wrappedPrompt, predictLength).let { result ->
+            if (result != 0) {
+                Log.e(TAG, "Failed to process user prompt: $result")
+                return@flow
+            }
         }
 
-        try {
-            Log.i(TAG, "Sending user prompt...")
-            _readyForSystemPrompt = false
-            _state.value = InferenceEngine.State.ProcessingUserPrompt
-
-            processUserPrompt(message, predictLength).let { result ->
-                if (result != 0) {
-                    Log.e(TAG, "Failed to process user prompt: $result")
-                    return@flow
-                }
-            }
-
-            Log.i(TAG, "User prompt processed. Generating assistant prompt...")
-            _state.value = InferenceEngine.State.Generating
-            while (!_cancelGeneration) {
-                generateNextToken()?.let { utf8token ->
-                    if (utf8token.isNotEmpty()) emit(utf8token)
-                } ?: break
-            }
-            if (_cancelGeneration) {
-                Log.i(TAG, "Assistant generation aborted per requested.")
-            } else {
-                Log.i(TAG, "Assistant generation complete. Awaiting user prompt...")
-            }
-            _state.value = InferenceEngine.State.ModelReady
-        } catch (e: CancellationException) {
-            Log.i(TAG, "Assistant generation's flow collection cancelled.")
-            _state.value = InferenceEngine.State.ModelReady
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Error during generation!", e)
-            _state.value = InferenceEngine.State.Error(e)
-            throw e
+        Log.i(TAG, "User prompt processed. Generating assistant prompt...")
+        _state.value = InferenceEngine.State.Generating
+        while (!_cancelGeneration) {
+            generateNextToken()?.let { utf8token ->
+                if (utf8token.isNotEmpty()) emit(utf8token)
+            } ?: break
         }
-    }.flowOn(llamaDispatcher)
+
+        if (_cancelGeneration) {
+            Log.i(TAG, "Assistant generation aborted per requested.")
+        } else {
+            Log.i(TAG, "Assistant generation complete. Awaiting user prompt...")
+        }
+        _state.value = InferenceEngine.State.ModelReady
+    } catch (e: CancellationException) {
+        Log.i(TAG, "Assistant generation's flow collection cancelled.")
+        _state.value = InferenceEngine.State.ModelReady
+        throw e
+    } catch (e: Exception) {
+        Log.e(TAG, "Error during generation!", e)
+        _state.value = InferenceEngine.State.Error(e)
+        throw e
+    }
+}.flowOn(llamaDispatcher)
 
     /**
      * Benchmark the model
